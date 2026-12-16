@@ -70,7 +70,7 @@ class RealCoexistTests(unittest.TestCase):
             except subprocess.TimeoutExpired: p.kill(); p.wait()
         self.processes.clear()
 
-    def render(self, protocol, port):
+    def render(self, protocol, port, migrate=False):
         folder = self.case / protocol
         folder.mkdir(exist_ok=True)
         for ext, target in [('crt', 'cert.pem'), ('key', 'key.pem')]:
@@ -82,12 +82,16 @@ class RealCoexistTests(unittest.TestCase):
         fn = folder / 'functions.sh'; fn.write_text(source)
         self.functions[protocol] = fn
         body = 'DOMAIN=proxy.example.com; EMAIL=admin@example.com; PASSWORD=shared-test-password; PORT=' + str(port) + '; '
+        # Simulate the normal --password-stdin path with a leading-zero password.
+        if migrate:
+            validate = 'validate_inputs' if protocol == 'trojan' else 'validate_install_inputs'
+            body += f'PASSWORD_FROM_STDIN=1; {validate} <<<001234; '
         if protocol == 'trojan':
             r = subprocess.run(['bash', '-c', 'source "$1"; ' + body + 'render_config', 'test', str(fn)], capture_output=True, text=True, check=True)
             config = json.loads(r.stdout); config['local_addr'] = '127.0.0.1'
             path = folder / 'server.json'; path.write_text(json.dumps(config))
         else:
-            subprocess.run(['bash', '-c', 'source "$1"; ' + body + 'NO_MASQUERADE=1; HTTPS_PORT=0; chown() { :; }; write_config', 'test', str(fn)], check=True)
+            subprocess.run(['bash', '-c', 'source "$1"; ' + body + 'NO_MASQUERADE=1; HTTPS_PORT=0; chown() { :; }; install() { mkdir -p "${@: -1}"; }; write_config', 'test', str(fn)], check=True)
             path = folder / 'config.yaml'
             path.write_text(path.read_text().replace(f'listen: :{port}', f'listen: 127.0.0.1:{port}'))
         self.configs[protocol] = path
@@ -115,7 +119,7 @@ class RealCoexistTests(unittest.TestCase):
             time.sleep(.05)
         self.fail(log.read_text())
 
-    def start_client(self, protocol, trust='first'):
+    def start_client(self, protocol, trust='first', password='shared-test-password'):
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
         path = self.case / f'{protocol}-client-{port}.yaml'
@@ -123,11 +127,11 @@ class RealCoexistTests(unittest.TestCase):
         if protocol == 'trojan':
             config = {'run_type': 'client', 'local_addr': '127.0.0.1', 'local_port': port,
                       'remote_addr': '127.0.0.1', 'remote_port': self.ports[protocol],
-                      'password': ['shared-test-password'], 'log_level': 2,
+                      'password': [password], 'log_level': 2,
                       'ssl': {'verify': True, 'verify_hostname': True, 'cert': str(ca), 'sni': 'proxy.example.com'}}
             path.write_text(json.dumps(config))
         else:
-            path.write_text(f"server: 127.0.0.1:{self.ports[protocol]}\nauth: shared-test-password\ntls:\n  sni: proxy.example.com\n  ca: {ca}\nsocks5:\n  listen: 127.0.0.1:{port}\n")
+            path.write_text(f"server: 127.0.0.1:{self.ports[protocol]}\nauth: '{password}'\ntls:\n  sni: proxy.example.com\n  ca: {ca}\nsocks5:\n  listen: 127.0.0.1:{port}\n")
         p, log = self.launch(protocol, path, 'client')
         for _ in range(100):
             self.assertIsNone(p.poll(), log.read_text())
@@ -162,6 +166,21 @@ class RealCoexistTests(unittest.TestCase):
                         self.assertIsNone(second.poll())
                     finally:
                         self.stop_processes()
+
+    def test_migrated_and_random_passwords_both_forward(self):
+        for protocol, port in [('trojan', 19443), ('hysteria2', 19444)]:
+            with self.subTest(protocol=protocol):
+                self.render(protocol, port, migrate=True)
+                result = subprocess.run(['bash', '-c', 'source "$1"; installed_passwords',
+                                         'test', str(self.functions[protocol])],
+                                        text=True, capture_output=True, check=True)
+                old, generated = result.stdout.splitlines()
+                self.assertEqual(old, '001234')
+                self.assertEqual(len(generated), 16)
+                server = self.start_server(protocol)
+                for password in (old, generated):
+                    self.request(self.start_client(protocol, password=password))
+                self.assertIsNone(server.poll())
 
     def test_hysteria_new_certificate_without_restart_and_trojan_unchanged(self):
         self.render('trojan', 19443); self.render('hysteria2', 19444)

@@ -2,7 +2,34 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-One entry point for [Trojan](https://github.com/sxmad/trojan-installer) and [Hysteria 2](https://github.com/sxmad/hysteria2-installer), with an interactive menu or direct parameters. Revision **2026-10-18.2**. Default documentation and static page metadata are English.
+One entry point for [Trojan](https://github.com/sxmad/trojan-installer) and [Hysteria 2](https://github.com/sxmad/hysteria2-installer), with an interactive menu or direct parameters. Revision **2026-12-16.1**.
+
+## One-line Trojan install
+
+Point the domain A record at the VM and allow inbound TCP 80 and 443. Replace the domain, email and example passwords.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- trojan trojan.example.com you@example.com --add-pass "001234,abc789"
+```
+
+Supply comma-separated passwords with `--add-pass`. A fresh install adds one new 16-character random password. Omit the option for a random password alone. Each password has its own Shadowrocket URI and QR code.
+
+Use `hy2` or `all` in place of `trojan` for Hysteria 2 or both. Defaults are Trojan TCP 443 and Hysteria UDP 443. Allow the selected UDP port for Hysteria. Repeating the short command for one installed protocol adds only missing credentials or refreshes QR codes when omitted. `all` skips existing installs by default.
+
+## Add a password
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- add-password trojan --add-pass "xyz789"
+```
+
+Replace `add-password trojan --add-pass "xyz789"` with `passwords trojan` to regenerate all links and QR codes. Both commands work on existing installs. After a unified install you can also run `sudo bash /var/lib/trojan-installer/install.sh add-password --add-pass "xyz789"` locally. For HY2 use the `hysteria2-installer` directory.
+
+| Protocol | Editable credentials | Exported passwords and URIs |
+|---|---|---|
+| Trojan | `password` array in `/etc/trojan/server.json` | `/root/trojan-DOMAIN.txt` |
+| HY2 | `/etc/hysteria/config.yaml` for one password, `/etc/hysteria/passwords.txt` for multiple, one per line | `/root/hysteria2-DOMAIN.txt` |
+
+`add-password` backs up the config, skips duplicates and refreshes QR codes. An active Trojan service restarts. HY2 restarts only on conversion to multiple passwords. After manual edits restart `trojan.service` for Trojan. HY2 reads the list on each authentication. Run `passwords` to refresh exports.
 
 ## Interactive menu
 
@@ -68,23 +95,7 @@ New Hysteria installations use TCP 80 HTTP-01 and reserve no TCP HTTPS port by d
 
 Keep the original domain/SNI, protocol, port and password; update the domain A record to the new VM and obtain a valid certificate. A client configured with a hostname normally does not need editing. DNS caching and reconnects mean this is not a zero-interruption migration.
 
-For one protocol, enter the original password without putting it in shell history or process arguments:
-
-```bash
-sudo bash -c '
-set -e
-IFS= read -r -s -p "Original Trojan password: " original_password
-printf "\n"
-[[ -n "$original_password" ]] || exit 1
-printf "%s\n" "$original_password" |
-  bash <(curl -fsSL --proto "=https" --tlsv1.2 \
-    https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh) trojan \
-    --domain trojan.example.com \
-    --email you@example.com \
-    --port 443 \
-    --password-stdin
-'
-```
+Command-line passwords may appear in history and process listings. Use `--password-file` for file input.
 
 For `all`, provide separate password files if retaining existing credentials:
 
@@ -98,7 +109,7 @@ sudo bash install.sh all \
   --hysteria2-password-file /root/hysteria2.password
 ```
 
-Create each file yourself with its password on the first line and restrict permissions, for example mode 600. Passwords accept 12–128 letters, digits, `.`, `_`, `-`. Empty/invalid explicit passwords fail; they are not replaced with random credentials. Do not commit password files to GitHub.
+Create each file yourself with one password per line and restrict permissions, for example mode 600. Passwords accept 6–128 letters, digits, `.`, `_`, `-`. Empty/invalid explicit passwords fail; they are not replaced with random credentials. Do not commit password files to GitHub.
 
 ## Parameters
 
@@ -121,7 +132,7 @@ Create each file yourself with its password on the first line and restrict permi
 | `--yes` | Skip child overwrite confirmation; alone it does not enable replacement. |
 | `--dry-run` | Show the plan without downloads or installation. |
 
-`--reinstall` without a supplied password generates a **new** password. Use the password options to retain client configuration. Update/uninstall operations are provided by each protocol's own installer; this entry point does not add a second service manager.
+For managed reinstalls, omit credentials to reuse the existing list. Supplying credentials replaces the list with your input and a new random password. Use `add-password` to append. Update/uninstall operations are provided by each protocol's own installer; this entry point does not add a second service manager.
 
 ## Execution and failures
 
@@ -191,7 +202,7 @@ The path is an example, not an autodetected default. The existing server must ac
 
 The official program installer can print “successfully installed” before certificate issuance and proxy verification. If an earlier run failed afterward, `/etc/hysteria/config.yaml` may be just its sample config. The unified installer preserves any existing config and will show `SKIP`; this does not mean HY2 works.
 
-After fixing HTTP validation, run the command above with **`--reinstall`**, selecting **`hysteria2` only**. Confirm replacing/backing up the failed HY2 config, or add `--yes` for that explicitly selected protocol. Existing Trojan remains untouched. If HY2 previously worked, also provide its intended original password; otherwise a new password is generated. Do not use `all --reinstall` to recover only HY2.
+After fixing HTTP validation, run the command above with **`--reinstall`**, selecting **`hysteria2` only**. Confirm replacing/backing up the failed HY2 config, or add `--yes` for that explicitly selected protocol. Existing Trojan remains untouched. Do not use `all --reinstall` to recover only HY2.
 
 The new preflight detects a persistent TCP 80 conflict before invoking the official HY2 installer. A later network/CA failure can still leave installation files, so explicit recovery remains necessary. Both renewers persist the selected webroot; keeping HTTP routing working avoids repeating this conflict at renewal time.
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="2026-10-18.2"
+readonly SCRIPT_VERSION="2026-12-16.1"
 # Add a real installer adapter here to extend the numbered menu.
 readonly -a PROTOCOLS=(trojan hysteria2)
 declare -Ar REPOSITORIES=([trojan]=trojan-installer [hysteria2]=hysteria2-installer)
-declare -Ar REVISIONS=([trojan]=7935954c7500ef6920cc8d6863256a16995b5b83 [hysteria2]=9fc16c5fe6ae5a13e2b04f39217246354545e373)
-declare -Ar CHECKSUMS=([trojan]=fa2bf60a4320296a70183657ae0e3df77d1c6568d88cb01b7062d74c12aeb100 [hysteria2]=6d81b43f48dfc52d884e0a88893ebf9ad17c2674318a7e042afb94f45792df01)
+declare -Ar REVISIONS=([trojan]=35a5d219f3a47ee244e6f56ba358bdad9032f182 [hysteria2]=1a40ce8b2cc0a7fbe4577250b35896088ab8a592)
+declare -Ar CHECKSUMS=([trojan]=8a7ae4e71469fcf319fe7c4c69fdfd81173fd4b779d707780265177dfd22cf27 [hysteria2]=a886dbaa1fc827d261d7fd534c7582e4f5cf87975fad22efed8d3192306749ce)
 declare -Ar CONFIGS=([trojan]=/etc/trojan/server.json [hysteria2]=/etc/hysteria/config.yaml)
 TARGET=""
+ACTION=install
+ADD_PASS=""
+SHORT_FORM=0
 DOMAIN=""
 EMAIL=""
 ACME_WEBROOT=""
@@ -22,7 +25,7 @@ NO_BBR=0
 NO_MASQUERADE=0
 HTTPS_PORT=0
 WORK_DIR=""
-STDIN_PASSWORD=""
+declare -A INPUTS=()
 declare -A DOMAINS=([trojan]="" [hysteria2]="")
 declare -A WEBROOTS=([trojan]="" [hysteria2]="")
 declare -A PORTS=([trojan]=443 [hysteria2]=443)
@@ -35,7 +38,10 @@ info() { printf '%s\n' "$*"; }
 usage() {
   cat <<EOF
 mofatizi-installer ${SCRIPT_VERSION}
-Usage: install.sh [install] [all|trojan|hysteria2] [options]
+Usage: install.sh trojan|hy2|all DOMAIN EMAIL  [--add-pass OLD1,OLD2]
+       install.sh add-password trojan|hy2 [--add-pass LIST | --password-file PATH | --password-stdin]
+       install.sh passwords trojan|hy2
+       install.sh [install] [all|trojan|hysteria2] [options]
 No selection: show 1) all, 2) trojan, 3) hysteria2.
 
   --protocol NAME             all, trojan, hysteria2 (hy2 alias)
@@ -49,8 +55,9 @@ No selection: show 1) all, 2) trojan, 3) hysteria2.
   --trojan-port PORT          TCP port, default 443
   --hysteria2-port PORT       UDP port, default 443
   --hysteria2-https-port PORT Optional TCP HTTPS page, default disabled
+  --add-pass LIST            Comma-separated passwords (6-128 characters each)
   --password-stdin           Original password for a single protocol
-  --password-file PATH       Password file for a single protocol
+  --password-file PATH       One password per line for a single protocol
   --trojan-password-file PATH / --hysteria2-password-file PATH
   --trojan-version VERSION   Default latest stable Trojan-GFW
   --hysteria2-version VERSION  Default official Hysteria version
@@ -61,6 +68,7 @@ No selection: show 1) all, 2) trojan, 3) hysteria2.
   --dry-run                  Show plan; no downloads or installation
   -h, --help                 Show help
 
+New installs generate a random password in addition to any imported passwords.
 Existing configurations are preserved/skipped unless --reinstall is supplied.
 TCP 80 is needed for certificates. Allow selected TCP/UDP proxy ports too.
 EOF
@@ -73,10 +81,23 @@ set_target() {
 }
 parse_args() {
   local key value
+  if (($# >= 3)) && [[ "$1" =~ ^(trojan|hy2|hysteria2|all)$ && "$2" != -* && "$3" != -* ]]; then
+    set_target "$1"
+    DOMAIN="${2,,}"
+    EMAIL="$3"
+    SHORT_FORM=1
+    shift 3
+  fi
   while (($#)); do
     key="$1"
     case "$key" in
-      install) shift; continue ;;
+      install|add-password|passwords) ACTION="$key"; shift; continue ;;
+      --add-pass)
+        (($# >= 2)) && [[ -n "$2" && "$2" != ,* && "$2" != *, && "$2" != *,,* &&
+          "$2" != *$'\n'* && "$2" != *$'\r'* ]] || die "--add-pass 需要英文逗号分隔的非空密码。"
+        ADD_PASS+="${ADD_PASS:+,}$2"
+        shift 2; continue
+        ;;
       all|trojan|hysteria2|hy2) set_target "$key"; shift; continue ;;
       --password-stdin) PASSWORD_STDIN=1; shift; continue ;;
       --reinstall) REINSTALL=1; shift; continue ;;
@@ -145,6 +166,7 @@ choose_protocol() {
 valid_domain() {
   local name="$1" label
   local -a labels
+  [[ "$name" != *$'\n'* && "$name" != *$'\r'* ]] || return 1
   [[ "$name" != .* && "$name" != *. && "$name" != *..* && ${#name} -le 220 ]] || return 1
   IFS=. read -r -a labels <<<"$name"
   ((${#labels[@]} >= 2)) || return 1
@@ -155,28 +177,80 @@ valid_domain() {
 validate_port() {
   [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
 }
-read_password_file() {
-  local path="$1" password=""
-  [[ -f "$path" && -r "$path" ]] || die "Cannot read password file: $path"
-  IFS= read -r password <"$path" || [[ -n "$password" ]] || die "Empty password file: $path"
-  [[ "$password" =~ ^[A-Za-z0-9._-]{12,128}$ ]] || die "Password requires 12-128 letters, digits, '.', '_' or '-'."
-  printf '%s' "$password"
+read_password_input() {
+  local protocol="$1" path="${PASSWORD_FILES[$1]}" value="" contents="" LC_ALL=C
+  local -a lines=()
+  if [[ -n "$path" ]]; then
+    [[ -f "$path" && -r "$path" ]] || die "Cannot read password file: $path"
+    if IFS= read -r -d '' contents <"$path"; then die "Invalid password file."; fi
+    mapfile -t lines <<<"${contents%$'\n'}"
+  elif [[ -n "$ADD_PASS" ]]; then
+    IFS=, read -ra lines <<<"$ADD_PASS"
+  elif ((DRY_RUN)); then
+    return 0
+  elif ((PASSWORD_STDIN)); then
+    IFS= read -rs value || [[ -n "$value" ]] || die "No password on stdin."
+    lines=("$value")
+  else
+    return 0
+  fi
+  for value in "${lines[@]}"; do
+    value="${value%$'\r'}"
+    [[ "$value" =~ ^[A-Za-z0-9._-]{6,128}$ ]] || die "Password requires 6-128 letters, digits, '.', '_' or '-'."
+    INPUTS[$protocol]+="$value"$'\n'
+  done
 }
 prepare_plan() {
   local protocol port
+  if ((SHORT_FORM)); then
+    [[ -n "$DOMAIN" && -n "$EMAIL" ]] || die "Domain and email are required."
+  fi
+  [[ -z "$ADD_PASS" || "$PASSWORD_STDIN" == 0 ]] || die "Choose one password source."
+  # Repeating the short command on one configured server is a management
+  # operation. Never overwrite its domain, port, certificates or other settings.
+  if [[ "$ACTION" == install && "$TARGET" != all && -f "${CONFIGS[$TARGET]}" && "$REINSTALL" == 0 ]]; then
+    if [[ -n "$ADD_PASS" ]]; then
+      ACTION=add-password
+      DOMAIN=""
+    elif ((SHORT_FORM)) && [[ -z "$SINGLE_PASSWORD_FILE${PASSWORD_FILES[$TARGET]}" && "$PASSWORD_STDIN" == 0 ]]; then
+      ACTION=passwords
+      DOMAIN=""
+    fi
+  fi
+  if [[ "$ACTION" != install ]]; then
+    [[ "$TARGET" != all && "$REINSTALL" == 0 ]] || die "Select a single installed protocol for password management."
+    if [[ "$ACTION" == add-password && -z "$ADD_PASS$SINGLE_PASSWORD_FILE${PASSWORD_FILES[$TARGET]}" && "$PASSWORD_STDIN" == 0 ]]; then
+      die "Use --add-pass LIST, --password-file PATH or --password-stdin."
+    fi
+    if [[ "$ACTION" == passwords ]]; then
+      [[ -z "$SINGLE_PASSWORD_FILE${PASSWORD_FILES[$TARGET]}" && -z "$ADD_PASS" && "$PASSWORD_STDIN" == 0 ]] || die "Use add-password to import passwords."
+    fi
+  fi
   if [[ "$TARGET" == all ]]; then
     SELECTED=("${PROTOCOLS[@]}")
     [[ -z "$SINGLE_PORT" && -z "$SINGLE_PASSWORD_FILE" && "$PASSWORD_STDIN" == 0 ]] ||
       die "For all, use protocol-specific ports and password files."
   else
     SELECTED=("$TARGET")
+    if [[ "$TARGET" == trojan && -n "${PASSWORD_FILES[hysteria2]}" ]] ||
+       [[ "$TARGET" == hysteria2 && -n "${PASSWORD_FILES[trojan]}" ]]; then
+      die "Password file does not match selected protocol."
+    fi
     [[ -z "$SINGLE_PORT" ]] || PORTS[$TARGET]="$SINGLE_PORT"
+    [[ -z "$SINGLE_PASSWORD_FILE" || -z "${PASSWORD_FILES[$TARGET]}" ]] || die "Choose one password file."
     [[ -z "$SINGLE_PASSWORD_FILE" ]] || PASSWORD_FILES[$TARGET]="$SINGLE_PASSWORD_FILE"
-    (( ! PASSWORD_STDIN )) || [[ -z "${PASSWORD_FILES[$TARGET]}" ]] || die "Choose stdin or a password file."
   fi
   for protocol in "${SELECTED[@]}"; do
+    [[ "$PASSWORD_STDIN" == 0 && -z "$ADD_PASS" ]] || [[ -z "${PASSWORD_FILES[$protocol]}" ]] || die "Choose one password source."
+    if [[ "$ACTION" != install ]]; then
+      [[ -f "${CONFIGS[$protocol]}" ]] || die "Missing configuration: ${CONFIGS[$protocol]}"
+      PENDING+=("$protocol")
+      read_password_input "$protocol"
+      return 0
+    fi
     if [[ -e "${CONFIGS[$protocol]}" ]] && (( ! REINSTALL )); then
       info "SKIP $protocol: existing configuration preserved (${CONFIGS[$protocol]})."
+      info "To add a password, use add-password $protocol. To refresh QR codes, use passwords $protocol."
       info "Configuration presence is not a health check. After a failed install, fix the cause and retry only $protocol with --reinstall and the intended credentials."
       continue
     fi
@@ -193,6 +267,7 @@ prepare_plan() {
       [[ "${VERSIONS[$protocol]}" == latest || "${VERSIONS[$protocol]}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid Trojan version."
     else
       [[ -z "${VERSIONS[$protocol]}" || "${VERSIONS[$protocol]}" =~ ^v?2\.[0-9]+\.[0-9]+$ ]] || die "Invalid Hysteria version."
+      if [[ -n "${VERSIONS[$protocol]}" ]]; then VERSIONS[$protocol]="v${VERSIONS[$protocol]#v}"; fi
       [[ "$HTTPS_PORT" =~ ^[0-9]{1,5}$ ]] || die "Invalid HTTPS port."
       HTTPS_PORT=$((10#$HTTPS_PORT))
       ((HTTPS_PORT == 0)) || { validate_port "$HTTPS_PORT" && ((HTTPS_PORT != 80)); } || die "Invalid HTTPS port."
@@ -205,9 +280,7 @@ prepare_plan() {
       DOMAINS[$protocol]="${value,,}"
     fi
     valid_domain "${DOMAINS[$protocol]}" || die "Invalid $protocol domain."
-    if [[ -n "${PASSWORD_FILES[$protocol]}" ]]; then
-      read_password_file "${PASSWORD_FILES[$protocol]}" >/dev/null
-    fi
+    read_password_input "$protocol"
   done
   ((${#PENDING[@]})) || return 0
   [[ -n "$EMAIL" ]] || prompt EMAIL 'Certificate email: '
@@ -216,10 +289,6 @@ prepare_plan() {
   [[ "$localpart" != .* && "$localpart" != *. && "$localpart" != *..* ]] || die "Invalid email."
   if [[ " ${PENDING[*]} " == *' trojan '* && " ${PENDING[*]} " == *' hysteria2 '* ]] && ((HTTPS_PORT == PORTS[trojan])); then
     die "Hysteria TCP HTTPS page conflicts with Trojan TCP port. Change --hysteria2-https-port or leave it disabled."
-  fi
-  if ((PASSWORD_STDIN && ! DRY_RUN)); then
-    IFS= read -r STDIN_PASSWORD || [[ -n "$STDIN_PASSWORD" ]] || die "No password on stdin."
-    [[ "$STDIN_PASSWORD" =~ ^[A-Za-z0-9._-]{12,128}$ ]] || die "Invalid password; refusing to replace it with a random one."
   fi
 }
 download_installer() {
@@ -232,24 +301,33 @@ download_installer() {
   bash -n "$destination" || die "Invalid installer syntax: $protocol"
 }
 run_installer() {
-  local protocol="$1" script="$2" password=""
-  local -a args=(install --domain "${DOMAINS[$protocol]}" --email "$EMAIL" --port "${PORTS[$protocol]}")
-  [[ -z "${WEBROOTS[$protocol]}" ]] || args+=(--acme-webroot "${WEBROOTS[$protocol]}")
-  [[ -z "${VERSIONS[$protocol]}" ]] || args+=(--version "${VERSIONS[$protocol]}")
-  if [[ "$protocol" == trojan ]]; then
-    (( ! NO_BBR )) || args+=(--no-bbr)
+  local protocol="$1" script="$2"
+  local credentials="${INPUTS[$1]:-}"
+  local -a args=("$ACTION")
+  if [[ "$ACTION" == install ]]; then
+    if [[ -e "${CONFIGS[$protocol]}" ]] && (( ! REINSTALL )); then
+      die "Configuration appeared during setup, please run again."
+    fi
+    args+=(--domain "${DOMAINS[$protocol]}" --email "$EMAIL" --port "${PORTS[$protocol]}")
+    [[ -z "${WEBROOTS[$protocol]}" ]] || args+=(--acme-webroot "${WEBROOTS[$protocol]}")
+    [[ -z "${VERSIONS[$protocol]}" ]] || args+=(--version "${VERSIONS[$protocol]}")
+    if [[ "$protocol" == trojan ]]; then
+      (( ! NO_BBR )) || args+=(--no-bbr)
+    else
+      ((HTTPS_PORT == 0)) || args+=(--https-port "$HTTPS_PORT")
+      (( ! NO_MASQUERADE )) || args+=(--no-masquerade)
+    fi
+    (( ! SHORT_FORM )) || args+=(--non-interactive)
+    (( ! YES )) || args+=(--yes)
   else
-    ((HTTPS_PORT == 0)) || args+=(--https-port "$HTTPS_PORT")
-    (( ! NO_MASQUERADE )) || args+=(--no-masquerade)
+    [[ -z "$DOMAIN" ]] || args+=(--domain "$DOMAIN")
   fi
-  (( ! YES )) || args+=(--yes)
-  if [[ -n "${PASSWORD_FILES[$protocol]}" ]]; then
-    password="$(read_password_file "${PASSWORD_FILES[$protocol]}")" || return 1
-  elif ((PASSWORD_STDIN)); then
-    password="$STDIN_PASSWORD"
-  fi
-  if [[ -n "$password" ]]; then
-    printf '%s\n' "$password" | bash "$script" "${args[@]}" --password-stdin
+  if [[ "${credentials%$'\n'}" == *$'\n'* ]]; then
+    local file="$WORK_DIR/$protocol.passwords"
+    printf '%s' "$credentials" >"$file" || return 1
+    bash "$script" "${args[@]}" --password-file "$file"
+  elif [[ -n "$credentials" ]]; then
+    printf '%s' "$credentials" | bash "$script" "${args[@]}" --password-stdin
   else
     bash "$script" "${args[@]}"
   fi
@@ -260,6 +338,10 @@ main() {
   prepare_plan
   local protocol completed=""
   for protocol in "${PENDING[@]}"; do
+    if [[ "$ACTION" != install ]]; then
+      info "$ACTION $protocol: ${CONFIGS[$protocol]}"
+      continue
+    fi
     info "INSTALL $protocol: domain=${DOMAINS[$protocol]} port=${PORTS[$protocol]}"
     [[ -z "${WEBROOTS[$protocol]}" ]] || info "  HTTP-01 webroot: ${WEBROOTS[$protocol]} (also used for renewal)"
   done
@@ -276,9 +358,11 @@ main() {
     if run_installer "$protocol" "$WORK_DIR/$protocol.sh"; then
       completed+=" $protocol"
     else
+      [[ "$ACTION" == install ]] || die "$ACTION failed for $protocol."
       die "Failed: $protocol. Completed:${completed:- none}. Existing/other successful services are retained; fix the reported error before retrying. A failed child may leave a config: retry only $protocol with --reinstall and the intended domain, port and password; do not reinstall all to recover one protocol."
     fi
   done
+  [[ "$ACTION" == install ]] || return 0
   info "Installation completed:${completed}. Verify public connectivity in Shadowrocket."
 }
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then main "$@"; fi

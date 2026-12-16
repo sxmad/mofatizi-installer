@@ -2,7 +2,34 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Trojan / Hysteria 2 统一入口，修订号 **2026-10-18.2**。支持菜单或参数安装；默认文档与页面元信息使用英文。
+Trojan / Hysteria 2 统一入口，修订号 **2026-12-16.1**。支持菜单或参数安装。
+
+## 一键安装 Trojan
+
+把域名 A 记录指向 VM，放行 TCP 80 和 443。替换域名、邮箱及示例密码后运行。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- trojan trojan.example.com you@example.com --add-pass "001234,abc789"
+```
+
+`--add-pass` 用英文逗号分隔多个旧密码，保留前导零。新装会额外生成一个 16 位随机密码，省略参数则只生成随机密码。每个密码都有独立的 Shadowrocket 链接和二维码。
+
+把 `trojan` 换成 `hy2` 安装 Hysteria 2，换成 `all` 安装两者。默认 Trojan TCP 443、HY2 UDP 443。HY2 需要放行对应 UDP 端口。单协议重复运行时，`--add-pass` 追加并去重，省略它会刷新二维码。`all` 默认跳过已安装的协议。
+
+## 随时追加密码
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- add-password trojan --add-pass "xyz789"
+```
+
+把 `add-password trojan --add-pass "xyz789"` 换成 `passwords trojan` 可重新显示所有链接和二维码。已有服务也可直接使用。新版统一安装成功后，本机也可离线执行 `sudo bash /var/lib/trojan-installer/install.sh add-password --add-pass "xyz789"`，HY2 将目录名换成 `hysteria2-installer`。
+
+| 协议 | 可编辑的生效配置 | 密码和链接汇总 |
+|---|---|---|
+| Trojan | `/etc/trojan/server.json` 的 `password` 数组 | `/root/trojan-域名.txt` |
+| HY2 | 单密码在 `/etc/hysteria/config.yaml`，多密码在 `/etc/hysteria/passwords.txt`，每行一个 | `/root/hysteria2-域名.txt` |
+
+`add-password` 自动备份、去重并刷新二维码。运行中的 Trojan 会重启，HY2 仅首次切换到多密码时重启。手工改动 Trojan JSON 后需要重启 `trojan.service`。HY2 多密码文件在下次认证时生效。修改后运行 `passwords` 可刷新导出文件。
 
 ## 菜单
 
@@ -68,23 +95,7 @@ sudo bash -c 'bash <(curl -fsSL --proto "=https" --tlsv1.2 \
 
 保持原域名/SNI、协议、端口和密码，将 A 记录指向新 VM 并申请有效证书。客户端使用域名时通常无需改配置；DNS 缓存和重连仍可能造成中断。
 
-单协议可隐藏输入密码，不把密码写进命令参数：
-
-```bash
-sudo bash -c '
-set -e
-IFS= read -r -s -p "原 Trojan 密码: " original_password
-printf "\n"
-[[ -n "$original_password" ]] || exit 1
-printf "%s\n" "$original_password" |
-  bash <(curl -fsSL --proto "=https" --tlsv1.2 \
-    https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh) trojan \
-    --domain trojan.example.com \
-    --email you@example.com \
-    --port 443 \
-    --password-stdin
-'
-```
+`--add-pass` 明文参数可能出现在命令历史和进程列表中。可改用 `--password-file`。
 
 `all` 可分别提供密码文件：
 
@@ -98,7 +109,7 @@ sudo bash install.sh all \
   --hysteria2-password-file /root/hysteria2.password
 ```
 
-自行创建密码文件，第一行为密码，并限制权限（例如 600）。支持 12–128 位字母、数字、点、下划线、短横线。显式密码为空/格式无效时中断，不会随机替换。不要把密码文件提交到 GitHub。
+密码文件每行一个密码，保留前导零，重复项只导入一次，并限制权限（例如 600）。支持 6–128 位字母、数字、点、下划线、短横线。显式密码为空/格式无效时中断，不会随机替换。不要把密码文件提交到 GitHub。
 
 ## 参数
 
@@ -119,7 +130,7 @@ sudo bash install.sh all \
 | `--yes` | 跳过覆盖询问；单独使用不会启用覆盖。 |
 | `--dry-run` | 只展示计划，不下载、不安装。 |
 
-`--reinstall` 未传原密码时会生成新密码。更新/卸载使用各协议自己的安装器，本入口不另建服务管理系统。
+重装本安装器管理的服务时，省略密码沿用已有列表。显式传入会用导入的列表和新随机密码替换原列表。追加请用 `add-password`。更新/卸载使用各协议自己的安装器，本入口不另建服务管理系统。
 
 ## 执行、失败与扩展
 
@@ -171,6 +182,6 @@ sudo bash -c 'bash <(curl -fsSL --proto "=https" --tlsv1.2 \
 
 官方 HY2 程序安装器显示成功，只代表核心和服务文件已放置，不代表证书和代理连接已可用。旧版本在证书失败前可能已经生成默认 `/etc/hysteria/config.yaml`。统一入口发现它会显示 `SKIP`，不等于 HY2 安装成功。
 
-修复验证路径后，在上述命令增加 **`--reinstall`，仅选择 `hysteria2`**。确认备份覆盖失败的 HY2 配置；明确选择该协议后，也可增加 `--yes` 跳过覆盖确认。已有 Trojan 不受影响。如果 HY2 原来已有可用客户端，还应传入原密码，否则会生成新密码。不要用 `all --reinstall` 处理单个 HY2 失败。
+修复验证路径后，在上述命令增加 **`--reinstall`，仅选择 `hysteria2`**。确认备份覆盖失败的 HY2 配置；明确选择该协议后，也可增加 `--yes` 跳过覆盖确认。已有 Trojan 不受影响。不要用 `all --reinstall` 处理单个 HY2 失败。
 
 新版本已将 TCP 80 占用检查提前到调用官方 HY2 安装器之前；后续网络或 CA 失败仍可能留下安装文件，因此不会自动覆盖所有已有配置。未指定 webroot 时仍使用独立 TCP 80 临时监听，当前不提供 DNS-01。

@@ -35,7 +35,11 @@ set -e
 printf 'run %s' "$protocol" >> "$EVENTS"
 printf ' %s' "$@" >> "$EVENTS"
 printf '\n' >> "$EVENTS"
-if [[ " $* " == *' --password-stdin '* ]]; then
+if [[ " $* " == *' --password-file '* ]]; then
+  while IFS= read -r password; do
+    printf 'password %s %s\n' "$protocol" "$password" >> "$EVENTS"
+  done <"${@: -1}"
+elif [[ " $* " == *' --password-stdin '* ]]; then
   IFS= read -r password
   printf 'password %s %s\n' "$protocol" "$password" >> "$EVENTS"
 fi
@@ -126,6 +130,67 @@ CHILD
         self.assertNotIn(secret, next(x for x in lines if x.startswith('run ')))
         self.assertIn('password trojan ' + secret, lines)
         self.run_script(args, ok=False, input='\n')
+
+    def test_short_install_and_legacy_password(self):
+        args = ['trojan', 'Proxy.Example.com', 'admin@example.com', '--password-stdin']
+        result = self.run_script(args, input='001234')
+        self.assertIn('run trojan install --domain proxy.example.com --email admin@example.com --port 443', self.events_text())
+        self.assertIn('password trojan 001234', self.events_text())
+        self.assertNotIn('001234', result.stdout + result.stderr)
+        self.run_script(['hy2', 'hy.example.com', 'admin@example.com', '--dry-run'])
+        self.run_script(['hy2', '--domain', 'hy.example.com', '--email', 'admin@example.com',
+                         '--hysteria2-version', '2.13.0'])
+        self.assertIn('--version v2.13.0', self.events_text())
+
+    def test_short_form_csv_and_repeated_install(self):
+        args = ['trojan', 'proxy.example.com', 'admin@example.com']
+        for value in ('', 'abc789,', 'a,b,c', ',123456', 'abc789,,001234', 'abc789\n001234'):
+            self.run_script(args + ['--add-pass', value], ok=False)
+        self.assertFalse(self.events.exists())
+        self.run_script(args)
+        self.assertIn('--port 443 --version latest --non-interactive', self.events_text())
+        self.assertNotIn('password', self.events_text())
+        for existing in (False, True):
+            self.events.unlink()
+            if existing:
+                self.configs['trojan'].write_text('legacy')
+            result = self.run_script(args + ['--add-pass', '001234,abc789'])
+            events = self.events_text()
+            action = 'add-password' if existing else 'install'
+            self.assertIn('run trojan ' + action, events)
+            for value in ('001234', 'abc789'):
+                self.assertIn('password trojan ' + value, events)
+                self.assertNotIn(value, result.stdout + result.stderr)
+                self.assertNotIn(value, next(x for x in events.splitlines() if x.startswith('run ')))
+        self.run_script(args)
+        self.assertIn('run trojan passwords', self.events_text())
+
+    def test_management_and_multiline_passwords(self):
+        path = self.root / 'import file'
+        path.write_bytes(b'001234\r\nfoobar')
+        args = ['add-password', 'trojan', '--password-file', str(path)]
+        self.run_script(args, ok=False)
+        self.configs['trojan'].write_text('legacy')
+        result = self.run_script(args)
+        self.assertIn('run trojan add-password --password-file', self.events_text())
+        self.assertNotIn('001234', result.stdout + result.stderr)
+        for value in ('001234', 'foobar'):
+            self.assertIn(f'password trojan {value}', self.events_text())
+        self.run_script(['passwords', 'trojan'])
+        self.assertIn('run trojan passwords', self.events_text())
+        self.assertNotIn('--domain', self.events_text())
+        self.assertNotIn('hysteria2', self.events_text())
+        self.assertEqual(self.configs['trojan'].read_text(), 'legacy')
+
+    def test_invalid_import_prevents_partial_install(self):
+        path = self.root / 'invalid'
+        for data in (b'001234\nbad', b'12345', b'123456\0abc', b''):
+            path.write_bytes(data)
+            self.run_script(self.args + ['--hysteria2-password-file', str(path)], ok=False)
+        self.run_script(['trojan', '--hysteria2-password-file', str(path)], ok=False)
+        self.run_script(['hy2', '--add-pass', '001234', '--password-stdin'], ok=False)
+        self.run_script(['add-password', 'all'], ok=False)
+        self.assertFalse(self.events.exists())
 
     def test_distinct_password_files_for_all(self):
         files = {}
