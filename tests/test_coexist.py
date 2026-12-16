@@ -187,6 +187,43 @@ class RealCoexistTests(unittest.TestCase):
                     finally:
                         self.stop_processes()
 
+    @unittest.skipUnless(os.environ.get("VLESS_INSTALLER"), "Requires a verified VLESS installer")
+    def test_three_protocols_share_host_and_independent_shutdown(self):
+        # Exercise the actual pinned renderer and probe with no host configuration changes.
+        script = Path(os.environ["VLESS_INSTALLER"]).read_text()
+        source = script.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
+        env = {"__name__": "vless_test"}
+        exec(compile(source, "vless", "exec"), env)
+        core = self.case / "xray"
+        env["CORE"] = core
+        core.write_bytes(env["core_bytes"](os.environ.get("XRAY_ZIP")))
+        core.chmod(0o700)
+        tcp = 19443 if os.environ.get("COEXIST_TEST_HIGH_PORTS") == "1" else 443
+        self.render("trojan", tcp)
+        self.render("hysteria2", 8443)
+        trojan = self.start_server("trojan")
+        hy2 = self.start_server("hysteria2")
+        cfg = env["new_identity"]("proxy.example.com", 8443)
+        server = env["server_config"](cfg)
+        server["inbounds"][0]["listen"] = "127.0.0.1"
+        vless = subprocess.Popen([str(core), "run", "-c", "stdin:"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        self.processes.append(vless)
+        vless.stdin.write(json.dumps(server).encode())
+        vless.stdin.close()
+        env["verify"](cfg, server)
+        self.request(self.start_client("trojan"))
+        self.request(self.start_client("hysteria2"))
+        hy2.terminate()
+        hy2.wait(timeout=5)
+        env["verify"](cfg, server)
+        self.start_server("hysteria2")
+        vless.terminate()
+        vless.wait(timeout=5)
+        self.assertIsNone(trojan.poll())
+        self.request(self.start_client("trojan"))
+        self.request(self.start_client("hysteria2"))
+
     def test_migrated_and_random_passwords_both_forward(self):
         for protocol, port in [('trojan', 19443), ('hysteria2', 19444)]:
             with self.subTest(protocol=protocol):

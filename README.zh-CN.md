@@ -6,13 +6,29 @@
 
 ## 一键安装
 
-使用带 systemd 的 x86_64 Debian 或 Ubuntu。域名 A 记录指向 VM。云端及主机防火墙放行 TCP 80（证书签发和续期）及所用端口（Trojan TCP 443、HY2 UDP 443）。
+使用带 systemd 的 x86_64 Debian 或 Ubuntu。Trojan / HY2 需将域名 A 记录指向 VM。这两个协议需在云端及主机防火墙放行 TCP 80（证书签发和续期）及所用端口（Trojan TCP 443、HY2 UDP 443）。
 
 GCP 的“允许 HTTPS 流量”只放行 TCP 443。HY2 需单独放行 UDP 443，选用 8443 时放行 UDP 8443。
 
 任选一条，替换域名、邮箱和示例密码。保留 `--` 后的空格。
 
-**同时安装或补装缺少的协议，跳过已有配置**
+**只装 VLESS + REALITY + Vision（TCP 8443）**
+
+域名或公网 IPv4 均可。放行 TCP 8443，无需邮箱或 TCP 80。安装后在小火箭扫码。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- vless proxy.example.com
+```
+
+**三个协议一起装，跳过已有配置**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- all proxy.example.com you@example.com --with-vless
+```
+
+三装可加 `--vless-port 9443`。VLESS 与 Trojan 需使用不同的 TCP 端口。HY2 的 UDP 端口可与任一 TCP 端口同号。`--add-pass` 仅用于 Trojan 和 HY2，VLESS 自动生成 UUID，可加 `--add-uuid "旧UUID1,旧UUID2"`。
+
+**Trojan + HY2，跳过已有配置**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- all proxy.example.com you@example.com
@@ -51,7 +67,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 
 ## 密码与二维码
 
-每个新装服务都会生成一个独立的 16 位随机密码。可加 `--add-pass "001234,abc789"` 保留旧密码（6–128 位，允许英文字母、数字及 `._-`，保留前导零）。明文参数可能进入命令历史。也可改用 `--password-file /root/passwords.txt`，每行一个，权限设为 `600`。
+Trojan 和 HY2 新装时各生成一个独立的 16 位随机密码。可加 `--add-pass "001234,abc789"` 保留旧密码（6–128 位，允许英文字母、数字及 `._-`，保留前导零）。明文参数可能进入命令历史。也可改用 `--password-file /root/passwords.txt`，每行一个，权限设为 `600`。
 
 **只给 Trojan 追加密码，自动去重**
 
@@ -73,8 +89,9 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- passwords all
 ```
 
-将 `passwords all` 的 `all` 换成 `trojan` 或 `hy2` 可只查看一个协议。
+将 `passwords all` 的 `all` 换成 `trojan`、`hy2` 或 `vless` 可只查看一个协议。
 
+- **VLESS** 的配置在 `/etc/vless/config.json`。运行 `sudo vless add-user` 新增用户，`sudo vless links` 查看二维码，`sudo vless check` 自检，`sudo vless --port 9443` 改端口，`sudo vless reinstall --yes` 保留密钥重装。[用户管理、迁移和离线安装](https://github.com/sxmad/vless-installer/blob/main/README.zh-CN.md)。
 - **Trojan** 的汇总文件为 `/root/trojan-域名.txt`。替换或删除密码时，编辑 `/etc/trojan/server.json` 的 `password` 字符串数组，执行 `sudo systemctl restart trojan`。
 - **HY2** 的汇总文件为 `/root/hysteria2-域名.txt`。有多个密码时编辑 `/etc/hysteria/passwords.txt`，每行一个，下次认证时生效。只有一个密码时，编辑 `/etc/hysteria/config.yaml` 后执行 `sudo systemctl restart hysteria-server`。
 
@@ -88,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- check all
 ```
 
-单独检查可用 `check trojan` 或 `check hy2`。公网连通性还需在客户端验证。
+单独检查可用 `check trojan`、`check hy2` 或 `check vless`。VLESS 自检只验证本机认证和 TLS。公网连通性还需在客户端验证。
 
 **检查手机请求是否到达 Trojan 网页，60 秒内扫码打开**
 
@@ -108,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- hy2 --port 8443
 ```
 
-先放行新端口。改回默认端口时用 `--port 443`。改端口会重启运行中的服务，完成后需更新客户端端口或重新扫码。
+先放行新端口。Trojan 和 HY2 改回默认端口时用 `--port 443`。改端口会重启运行中的服务，完成后需更新客户端端口或重新扫码。
 
 ## 重装
 
@@ -130,8 +147,9 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 
 ## 卸载
 
-**先保存要保留的密码。** 卸载会删除服务和配置，不改 DNS 或防火墙。
+**先备份要保留的密码和密钥。** `uninstall all` 包括已安装的 VLESS。 卸载会删除服务和配置，不改 DNS 或防火墙。
 
+- VLESS 会删除配置、密钥和导出文件。
 - Trojan 会删除安装器备份及当前域名的导出文件。
 - HY2 把配置、受管密码及当前域名的导出文件归档到 `/var/backups/hysteria2-installer/`。新装不会自动导入。
 
@@ -141,6 +159,12 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- uninstall all --dry-run
+```
+
+**只卸载 VLESS**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- uninstall vless --yes
 ```
 
 **只卸载 HY2，保留 Trojan**

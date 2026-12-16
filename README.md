@@ -6,13 +6,29 @@
 
 ## Install
 
-Use x86_64 Debian or Ubuntu with systemd. Point the domain’s A record at the VM. Allow TCP 80 for certificate issuance and renewal and the selected ports (Trojan TCP 443 and HY2 UDP 443) in both cloud and host firewalls.
+Use x86_64 Debian or Ubuntu with systemd. For Trojan and HY2, point the domain’s A record at the VM. Allow TCP 80 for certificate issuance and renewal, Trojan TCP 443 and HY2 UDP 443 in cloud and host firewalls.
 
 On GCP, “Allow HTTPS traffic” opens TCP 443. Allow UDP 443 separately for HY2, or UDP 8443 if selected.
 
 Choose one command. Replace the domain, email and example passwords. Keep the space after `--`.
 
-**Install both or add only the missing service, preserving existing configurations**
+**Install VLESS + REALITY + Vision only (TCP 8443)**
+
+Use a DNS name or public IPv4. Allow TCP 8443. No email or port 80 required. Scan the QR in Shadowrocket.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- vless proxy.example.com
+```
+
+**Install all three, skipping existing configurations**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- all proxy.example.com you@example.com --with-vless
+```
+
+Use `--vless-port 9443` to override the VLESS port. VLESS and Trojan need distinct TCP ports. HY2 can use the same number over UDP. Only Trojan and HY2 receive `--add-pass`. VLESS generates a UUID and accepts `--add-uuid "UUID1,UUID2"`.
+
+**Install Trojan and HY2, skipping existing configurations**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- all proxy.example.com you@example.com
@@ -51,7 +67,7 @@ TCP and UDP can share the same domain and port number. For `all`, use `--trojan-
 
 ## Passwords and QR codes
 
-Each new service generates its own 16-character random password. Use `--add-pass "001234,abc789"` to keep old passwords too (6–128 letters, digits or `._-`, leading zeros preserved). Arguments may appear in shell history. Alternatively, use `--password-file /root/passwords.txt` with one entry per line and mode `600`.
+Each of Trojan and HY2 generates its own 16-character random password. Use `--add-pass "001234,abc789"` to keep old passwords too (6–128 letters, digits or `._-`, leading zeros preserved). Arguments may appear in shell history. Alternatively, use `--password-file /root/passwords.txt` with one entry per line and mode `600`.
 
 **Append unique passwords to Trojan**
 
@@ -73,8 +89,9 @@ If both services are installed, use `add-password all` in place of `add-password
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- passwords all
 ```
 
-Replace `all` in `passwords all` with `trojan` or `hy2` for one service.
+Replace `all` in `passwords all` with `trojan`, `hy2` or `vless` for one service.
 
+- **VLESS** stores its configuration in `/etc/vless/config.json`. Run `sudo vless add-user` for another UUID, `sudo vless links` for QR codes, `sudo vless check` to test, `sudo vless --port 9443` to move or `sudo vless reinstall --yes` to reinstall with the same keys. See [migration and offline installation](https://github.com/sxmad/vless-installer).
 - **Trojan** saves links in `/root/trojan-DOMAIN.txt`. To replace or remove passwords, edit the `password` string array in `/etc/trojan/server.json` and run `sudo systemctl restart trojan`.
 - **HY2** saves links in `/root/hysteria2-DOMAIN.txt`. Edit `/etc/hysteria/passwords.txt` for multiple passwords, one per line. New logins read the updated list. For a single password edit `/etc/hysteria/config.yaml` and run `sudo systemctl restart hysteria-server`.
 
@@ -88,7 +105,7 @@ The terminal shows a link and QR code for each password. PNGs are stored next to
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- check all
 ```
 
-Use `check trojan` or `check hy2` for one service. Verify public access from a client.
+Use `check trojan`, `check hy2` or `check vless` for one service. The VLESS probe checks local authentication and TLS. Verify public access from a client.
 
 **Check whether a phone reaches the Trojan web page by scanning the code within 60 seconds**
 
@@ -108,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- hy2 --port 8443
 ```
 
-Allow the new port first. Use `--port 443` to restore the default. A running service restarts when its port changes. Update the client port or scan the new QR code.
+Allow the new port first. Use `--port 443` to restore the Trojan or HY2 default. A running service restarts when its port changes. Update the client port or scan the new QR code.
 
 ## Reinstall
 
@@ -130,8 +147,9 @@ For both services replace `reinstall trojan` with `reinstall all`. Use `--hy2-po
 
 ## Uninstall
 
-**Save any passwords you need first.** Removal deletes the service and configuration and leaves DNS and firewall rules unchanged.
+**Back up passwords and keys first.** `uninstall all` includes installed VLESS. Removal deletes the service and configuration and leaves DNS and firewall rules unchanged.
 
+- VLESS deletes its configuration, keys and exports.
 - Trojan deletes installer backups and current-domain exports.
 - HY2 archives configuration, managed credentials and current-domain exports in `/var/backups/hysteria2-installer/`. Fresh installs do not import them.
 
@@ -141,6 +159,12 @@ Uninstall recognizes saved installer state even when a configuration is missing.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- uninstall all --dry-run
+```
+
+**Remove VLESS only**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- uninstall vless --yes
 ```
 
 **Remove HY2 only and keep Trojan**

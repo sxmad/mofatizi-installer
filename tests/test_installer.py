@@ -19,6 +19,9 @@ class InstallerTests(unittest.TestCase):
         self.events = self.root / 'events'
         self.configs = {p: self.root / (p + '.conf') for p in ('trojan', 'hysteria2')}
         self.source = (ROOT / 'install.sh').read_text()
+        self.vless = self.root / 'vless.conf'
+        self.source = self.source.replace('/etc/vless/config.json', str(self.vless))
+        self.source = self.source.replace('/etc/systemd/system/vless.service', str(self.root / 'vless.service'))
         self.source = self.source.replace('/etc/trojan/server.json', str(self.configs['trojan']))
         self.source = self.source.replace('/etc/hysteria/config.yaml', str(self.configs['hysteria2']))
         self.source = self.source.replace('/var/lib/trojan-installer/state', str(self.root / 'trojan.state'))
@@ -113,10 +116,79 @@ CHILD
         self.assertIn('run trojan', self.events_text())
         self.assertIn('run hysteria2', self.events_text())
 
-    def test_menu_maps_all_three_choices(self):
-        for choice, expected in [('1', 'all'), ('2', 'trojan'), ('3', 'hysteria2'), ('hy2', 'hysteria2')]:
+    def test_menu_maps_all_five_choices(self):
+        for choice, expected in [('1', 'all'), ('2', 'trojan'), ('3', 'hysteria2'), ('hy2', 'hysteria2'), ('4', 'vless'), ('5', 'all')]:
             self.run_script([], body='prompt() { printf -v "$1" %s "$CHOICE"; }; choose_protocol; [[ "$TARGET" == "$EXPECTED" ]]', CHOICE=choice, EXPECTED=expected)
-        self.run_script([], body='prompt() { printf -v "$1" %s 4; }; choose_protocol', ok=False)
+        self.run_script([], body='prompt() { printf -v "$1" %s 6; }; choose_protocol', ok=False)
+
+    def test_vless_no_acme_and_no_password(self):
+        uid = '2f08c523-826d-4e8f-9c42-5abb0f703bc7'
+        result = self.run_script(['vless', 'node.example.com', '--add-uuid', uid])
+        self.assertEqual(self.events_text().splitlines(), ['download vless',
+                         f'run vless install --domain node.example.com --port 8443 --add-uuid {uid}'])
+        self.assertNotIn(uid, result.stdout + result.stderr)
+        self.events.unlink()
+        self.run_script(['vless', '192.0.2.1', '--port', '443'])
+        self.assertIn('install --domain 192.0.2.1 --port 443', self.events_text())
+        self.vless.touch()
+        for args, expected in [(['vless', '--port', '443'], 'install --port 443'),
+                               (['reinstall', 'vless', '--yes'], 'reinstall --yes'),
+                               (['check', 'vless'], 'check'), (['add-user', 'vless'], 'add-user'),
+                               (['passwords', 'vless'], 'passwords'), (['uninstall', 'vless', '--yes'], 'uninstall --yes')]:
+            self.events.unlink()
+            self.run_script(args)
+            self.assertEqual(self.events_text().splitlines(), ['download vless', 'run vless ' + expected])
+
+    def test_vless_preflight_errors(self):
+        for args in [['vless', 'node.example.com', '--add-pass', '001234'], ['vless', 'bad/name'], ['vless', '999.0.0.1'],
+                     ['vless', 'node.example.com', '--add-uuid', 'bad'], ['vless', '--port', '0', '--domain', 'proxy.example.com'],
+                     ['reinstall', 'vless', 'proxy.example.com'], ['uninstall', 'vless'], ['add-user', 'all'],
+                     self.args + ['--vless-port', '443'], self.args + ['--with-vless', '--vless-port', '443'],
+                     self.args + ['--with-vless', '--hysteria2-https-port', '8443'],
+                     self.args + ['--with-vless', '--trojan-port', '8443']]:
+            with self.subTest(args=args):
+                self.run_script(args, ok=False)
+                self.assertFalse(self.events.exists())
+
+    def test_optional_triple_install_and_credential_isolation(self):
+        uid = '2f08c523-826d-4e8f-9c42-5abb0f703bc7'
+        args = self.args + ['--with-vless', '--hy2-port', '8443', '--add-pass', '001234', '--add-uuid', uid]
+        self.run_script(args, ok=False, FAIL_DOWNLOAD='vless')
+        self.assertNotIn('run ', self.events_text())
+        self.events.unlink()
+        self.run_script(args)
+        events = self.events_text().splitlines()
+        self.assertEqual(events[:3], ['download trojan', 'download hysteria2', 'download vless'])
+        self.assertEqual(events[-1], f'run vless install --domain proxy.example.com --port 8443 --add-uuid {uid}')
+        self.assertNotIn(uid, ' '.join(events[:-1]))
+        self.assertEqual(self.events_text().count('001234'), 2)
+        for path in self.configs.values():
+            path.touch()
+        self.events.unlink()
+        self.run_script(self.args + ['--with-vless', '--vless-port', '9443'])
+        self.assertEqual(self.events_text().splitlines(), ['download vless',
+                         'run vless install --domain proxy.example.com --port 9443'])
+        self.vless.touch()
+        self.events.unlink()
+        self.run_script(args)
+        self.assertFalse(self.events.exists())
+
+    def test_aggregate_management_includes_installed_vless(self):
+        self.vless.touch()
+        for action in ['check', 'passwords', 'uninstall']:
+            self.events.unlink(missing_ok=True)
+            extra = ['--yes'] if action == 'uninstall' else []
+            self.run_script([action, 'all', *extra])
+            self.assertEqual(self.events_text().splitlines(), ['download vless',
+                             ' '.join(['run', 'vless', action, *extra])])
+        for path in self.configs.values():
+            path.touch()
+        self.events.unlink()
+        self.run_script(['uninstall', 'all', '--yes'])
+        self.assertEqual(self.events_text().count(' uninstall --yes'), 3)
+        self.events.unlink()
+        self.run_script(['add-password', 'all', '--add-pass', '001234'])
+        self.assertNotIn('vless', self.events_text())
 
     def test_menu_all_can_reuse_first_domain(self):
         body = self.mock + r'''

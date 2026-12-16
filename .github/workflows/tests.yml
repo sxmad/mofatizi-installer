@@ -24,6 +24,7 @@ jobs:
         shell: bash
         run: |
           source ./install.sh
+          download_installer vless "$RUNNER_TEMP/vless-install.sh"
           download_installer trojan "$RUNNER_TEMP/trojan-install.sh"
           download_installer hysteria2 "$RUNNER_TEMP/hysteria-install.sh"
           curl -fL --proto '=https' --tlsv1.2 --retry 2 --max-time 120 \
@@ -43,4 +44,5 @@ jobs:
             HYSTERIA_BIN="$RUNNER_TEMP/hysteria" \
             TROJAN_INSTALLER="$RUNNER_TEMP/trojan-install.sh" \
             HYSTERIA_INSTALLER="$RUNNER_TEMP/hysteria-install.sh" \
+            VLESS_INSTALLER="$RUNNER_TEMP/vless-install.sh" \
             python3 tests/test_coexist.py

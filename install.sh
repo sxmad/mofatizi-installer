@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="2026-12-16.6"
-# Add a real installer adapter here to extend the numbered menu.
-readonly -a PROTOCOLS=(trojan hysteria2)
-declare -Ar REPOSITORIES=([trojan]=trojan-installer [hysteria2]=hysteria2-installer)
-declare -Ar REVISIONS=([trojan]=0fab064a4d0ca5879cbac60d1c30f1e1a89089ac [hysteria2]=ff4a997fc631b3a0b52cfd853c30696db6794e92)
-declare -Ar CHECKSUMS=([trojan]=46071ad902ce20295fefcaa04822f03f3e70259e4fdb7280aa797a74f921f98f [hysteria2]=30a27316462eb5595e1f8ba1da9d0500328157815693f32a05903c6244b12d5e)
-declare -Ar CONFIGS=([trojan]=/etc/trojan/server.json [hysteria2]=/etc/hysteria/config.yaml)
-declare -Ar STATES=([trojan]=/var/lib/trojan-installer/state [hysteria2]=/var/lib/hysteria2-installer/state)
+readonly SCRIPT_VERSION="2026-12-16.7"
+# The original pair shares ACME and password handling. VLESS uses UUIDs.
+readonly -a CERT_PROTOCOLS=(trojan hysteria2)
+declare -Ar REPOSITORIES=([trojan]=trojan-installer [hysteria2]=hysteria2-installer [vless]=vless-installer)
+declare -Ar REVISIONS=([trojan]=0fab064a4d0ca5879cbac60d1c30f1e1a89089ac [hysteria2]=ff4a997fc631b3a0b52cfd853c30696db6794e92 [vless]=b2ec1cd4044632456838ad237be87de8fd58f715)
+declare -Ar CHECKSUMS=([trojan]=46071ad902ce20295fefcaa04822f03f3e70259e4fdb7280aa797a74f921f98f [hysteria2]=30a27316462eb5595e1f8ba1da9d0500328157815693f32a05903c6244b12d5e [vless]=3a8dc146bd790289114d202f58ede20cada2ef6343d94e91b62b82357863091a)
+declare -Ar CONFIGS=([trojan]=/etc/trojan/server.json [hysteria2]=/etc/hysteria/config.yaml [vless]=/etc/vless/config.json)
+declare -Ar STATES=([trojan]=/var/lib/trojan-installer/state [hysteria2]=/var/lib/hysteria2-installer/state [vless]=/etc/systemd/system/vless.service)
 TARGET=""
 ACTION=install
 ADD_PASS=""
+ADD_UUID=""
+WITH_VLESS=0
 SHORT_FORM=0
 DOMAIN=""
 EMAIL=""
@@ -28,9 +30,9 @@ NO_MASQUERADE=0
 HTTPS_PORT=0
 WORK_DIR=""
 declare -A INPUTS=()
-declare -A DOMAINS=([trojan]="" [hysteria2]="")
-declare -A WEBROOTS=([trojan]="" [hysteria2]="")
-declare -A PORTS=([trojan]="" [hysteria2]="")
+declare -A DOMAINS=([trojan]="" [hysteria2]="" [vless]="")
+declare -A WEBROOTS=([trojan]="" [hysteria2]="" [vless]="")
+declare -A PORTS=([trojan]="" [hysteria2]="" [vless]="")
 declare -A VERSIONS=([trojan]=latest [hysteria2]="")
 declare -A PASSWORD_FILES=([trojan]="" [hysteria2]="")
 declare -a SELECTED=() PENDING=()
@@ -41,17 +43,21 @@ usage() {
   cat <<EOF
 mofatizi-installer ${SCRIPT_VERSION}
 Usage: install.sh trojan|hy2|all DOMAIN EMAIL  [--add-pass OLD1,OLD2]
-       install.sh trojan|hy2 --port PORT     Change an existing listener
+       install.sh vless HOST [--port 8443] [--add-uuid UUID,...]
+       install.sh all DOMAIN EMAIL --with-vless [--vless-port 8443]
+       install.sh trojan|hy2|vless --port PORT     Change an existing listener
        install.sh reinstall trojan|hy2|all DOMAIN EMAIL --yes [options]
-       install.sh uninstall trojan|hy2|all --yes [--dry-run]
+       install.sh uninstall trojan|hy2|vless|all --yes [--dry-run]
+       install.sh reinstall vless [HOST] --yes
+       install.sh add-user vless [--add-uuid UUID,...]
        install.sh add-password trojan|hy2|all --add-pass LIST
-       install.sh passwords trojan|hy2|all
-       install.sh check trojan|hy2|all       Test installed services without changes
+       install.sh passwords trojan|hy2|vless|all
+       install.sh check trojan|hy2|vless|all       Test installed services without changes
        install.sh check trojan --phone       Check HTTPS arrival with a unique test URL
-       install.sh [install] [all|trojan|hysteria2] [options]
-No selection: show 1) all, 2) trojan, 3) hysteria2.
+       install.sh [install] [all|trojan|hysteria2|vless] [options]
+No selection: show 1) all, 2) trojan, 3) hysteria2, 4) vless, 5) all three.
 
-  --protocol NAME             all, trojan, hysteria2 (hy2 alias)
+  --protocol NAME             all, trojan, hysteria2 (hy2 alias), vless
   --domain DOMAIN             Default domain for selected protocols
   --trojan-domain DOMAIN      Override Trojan domain
   --hy2-domain DOMAIN         Override Hysteria domain (--hysteria2-* also accepted)
@@ -60,6 +66,9 @@ No selection: show 1) all, 2) trojan, 3) hysteria2.
   --trojan-acme-webroot DIR / --hysteria2-acme-webroot DIR  Override per protocol
   --port PORT                 Port for a single selected protocol
   --trojan-port PORT          TCP port, default 443
+  --with-vless                Include VLESS when installing all
+  --vless-port PORT           VLESS TCP port for all --with-vless, default 8443
+  --add-uuid LIST             Import VLESS users (comma-separated UUIDs)
   --hy2-port PORT             UDP port, default 443
   --hysteria2-https-port PORT Optional TCP HTTPS page, default disabled
   --add-pass LIST            Comma-separated passwords (6-128 characters each)
@@ -75,23 +84,21 @@ No selection: show 1) all, 2) trojan, 3) hysteria2.
   --dry-run                  Show plan; no downloads or installation
   -h, --help                 Show help
 
-all installs only missing protocols. Each new service generates a random
-password in addition to any imported passwords. Use passwords all to
-refresh QR codes, or add-password all to append to both installed services.
-For one installed protocol, an explicit port changes its listener in place.
-Omit the port to keep the current listener. Fresh installs default to 443.
-TCP 80 is needed for certificates. Allow selected TCP/UDP proxy ports too.
+all installs missing Trojan and HY2 services. Add --with-vless for all three.
+check all, passwords all and uninstall all include installed VLESS services.
+Trojan/HY2 use passwords and TCP 80 for ACME. VLESS uses UUIDs and local TLS.
+For an installed service, --port changes its listener in place.
 EOF
 }
 set_target() {
   local value="$1"
   [[ "$value" != hy2 ]] || value=hysteria2
   [[ -z "$TARGET" || "$TARGET" == "$value" ]] || die "Conflicting protocol selections."
-  case "$value" in all|trojan|hysteria2) TARGET="$value" ;; *) die "Unknown protocol: $value" ;; esac
+  case "$value" in all|trojan|hysteria2|vless) TARGET="$value" ;; *) die "Unknown protocol: $value" ;; esac
 }
 parse_args() {
   local key value
-  if [[ "${1:-}" == uninstall || ( "${2:-}" == uninstall && "${1:-}" =~ ^(trojan|hy2|hysteria2|all)$ ) ]]; then
+  if [[ "${1:-}" == uninstall || ( "${2:-}" == uninstall && "${1:-}" =~ ^(trojan|hy2|hysteria2|vless|all)$ ) ]]; then
     ACTION=uninstall
     (($# >= 2)) || die "Specify the protocol to uninstall."
     if [[ "$1" == uninstall ]]; then set_target "$2"; else set_target "$1"; fi
@@ -100,7 +107,7 @@ parse_args() {
       case "$key" in
         --yes|-y) YES=1 ;;
         --dry-run) DRY_RUN=1 ;;
-        *) die "Use uninstall trojan|hy2|all --yes [--dry-run]." ;;
+        *) die "Use uninstall trojan|hy2|vless|all --yes [--dry-run]." ;;
       esac
     done
     ((YES || DRY_RUN)) || die "Uninstall removes services and configuration. Add --yes to confirm."
@@ -109,6 +116,12 @@ parse_args() {
   if [[ "${1:-}" == reinstall ]]; then
     REINSTALL=1
     shift
+  fi
+  if [[ "${1:-}" == install && "${2:-}" == vless ]]; then shift; fi
+  if [[ "${1:-}" == vless && -n "${2:-}" && "$2" != -* ]]; then
+    set_target vless
+    DOMAIN="${2,,}"
+    shift 2
   fi
   if (($# >= 3)) && [[ "$1" =~ ^(trojan|hy2|hysteria2|all)$ && "$2" != -* && "$3" != -* ]]; then
     set_target "$1"
@@ -120,14 +133,19 @@ parse_args() {
   while (($#)); do
     key="${1/#--hy2-/--hysteria2-}"
     case "$key" in
-      install|set-port|add-password|passwords|check) ACTION="$key"; shift; continue ;;
+      install|set-port|add-password|add-user|passwords|check) ACTION="$key"; shift; continue ;;
+      --with-vless) WITH_VLESS=1; shift; continue ;;
+      --add-uuid)
+        (($# >= 2)) && [[ -n "$2" ]] || die "Provide --add-uuid UUID,..."
+        ADD_UUID+="${ADD_UUID:+,}$2"
+        shift 2; continue ;;
       --add-pass)
         (($# >= 2)) && [[ -n "$2" && "$2" != ,* && "$2" != *, && "$2" != *,,* &&
           "$2" != *$'\n'* && "$2" != *$'\r'* ]] || die "--add-pass 需要英文逗号分隔的非空密码。"
         ADD_PASS+="${ADD_PASS:+,}$2"
         shift 2; continue
         ;;
-      all|trojan|hysteria2|hy2) set_target "$key"; shift; continue ;;
+      all|trojan|hysteria2|hy2|vless) set_target "$key"; shift; continue ;;
       --password-stdin) PASSWORD_STDIN=1; shift; continue ;;
       --phone) PHONE_CHECK=1; shift; continue ;;
       --reinstall) REINSTALL=1; shift; continue ;;
@@ -136,7 +154,7 @@ parse_args() {
       --no-bbr) NO_BBR=1; shift; continue ;;
       --no-masquerade) NO_MASQUERADE=1; shift; continue ;;
       --help|-h) usage; exit 0 ;;
-      --protocol|--domain|--email|--acme-webroot|--trojan-acme-webroot|--hysteria2-acme-webroot|--port|--password-file|--trojan-domain|--hysteria2-domain|--trojan-port|--hysteria2-port|--hysteria2-https-port|--trojan-password-file|--hysteria2-password-file|--trojan-version|--hysteria2-version)
+      --protocol|--domain|--email|--acme-webroot|--trojan-acme-webroot|--hysteria2-acme-webroot|--port|--vless-port|--password-file|--trojan-domain|--hysteria2-domain|--trojan-port|--hysteria2-port|--hysteria2-https-port|--trojan-password-file|--hysteria2-password-file|--trojan-version|--hysteria2-version)
         (($# >= 2)) || die "Missing value for $key"
         value="$2"
         [[ -n "$value" ]] || die "Empty value for $key"
@@ -154,6 +172,7 @@ parse_args() {
       --password-file) SINGLE_PASSWORD_FILE="$value" ;;
       --trojan-domain) DOMAINS[trojan]="${value,,}" ;;
       --hysteria2-domain) DOMAINS[hysteria2]="${value,,}" ;;
+      --vless-port) PORTS[vless]="$value" ;;
       --trojan-port) PORTS[trojan]="$value" ;;
       --hysteria2-port) PORTS[hysteria2]="$value" ;;
       --hysteria2-https-port) HTTPS_PORT="$value" ;;
@@ -179,15 +198,19 @@ choose_protocol() {
   [[ -z "$TARGET" ]] || return 0
   local choice i
   info '1: all (Trojan + Hysteria 2)'
-  for i in "${!PROTOCOLS[@]}"; do printf '%s: %s\n' "$((i+2))" "${PROTOCOLS[i]}"; done
+  for i in "${!CERT_PROTOCOLS[@]}"; do printf '%s: %s\n' "$((i+2))" "${CERT_PROTOCOLS[i]}"; done
+  info '4: vless'
+  info '5: Trojan + Hysteria 2 + VLESS'
   prompt choice 'Select: '
   case "$choice" in
     1|all) TARGET=all ;;
+    4|vless) TARGET=vless ;;
+    5) TARGET=all; WITH_VLESS=1 ;;
     hy2) TARGET=hysteria2 ;;
     *)
-      for i in "${!PROTOCOLS[@]}"; do
-        if [[ "$choice" == "$((i+2))" || "$choice" == "${PROTOCOLS[i]}" ]]; then
-          TARGET="${PROTOCOLS[i]}"; return 0
+      for i in "${!CERT_PROTOCOLS[@]}"; do
+        if [[ "$choice" == "$((i+2))" || "$choice" == "${CERT_PROTOCOLS[i]}" ]]; then
+          TARGET="${CERT_PROTOCOLS[i]}"; return 0
         fi
       done
       die "Invalid selection: $choice"
@@ -243,6 +266,67 @@ has_managed_state() {
   local state="${STATES[$1]}"
   [[ -f "$state" && ! -L "$state" ]] && grep -Eq '^state_version=[12]$' "$state"
 }
+prepare_vless() {
+  local host="${DOMAIN:-${DOMAINS[trojan]:-${DOMAINS[hysteria2]}}}" port="${PORTS[vless]}" existing=0
+  [[ ! -f "${CONFIGS[vless]}" ]] || existing=1
+  if [[ "$TARGET" == vless ]]; then
+    [[ -z "$ADD_PASS$SINGLE_PASSWORD_FILE$EMAIL$ACME_WEBROOT${PASSWORD_FILES[trojan]}${PASSWORD_FILES[hysteria2]}" &&
+       -z "${PORTS[trojan]}${PORTS[hysteria2]}${DOMAINS[trojan]}${DOMAINS[hysteria2]}${WEBROOTS[trojan]}${WEBROOTS[hysteria2]}" &&
+       "$PASSWORD_STDIN" == 0 && "$NO_BBR" == 0 && "$NO_MASQUERADE" == 0 && "$HTTPS_PORT" == 0 &&
+       "${VERSIONS[trojan]}" == latest && -z "${VERSIONS[hysteria2]}" ]] || die "VLESS uses a host and UUIDs only."
+    [[ -z "$port" ]] || die "Use --port for VLESS alone."
+    port="$SINGLE_PORT"
+    [[ "$ACTION" != add-password ]] || die "Use add-user vless --add-uuid UUID,..."
+    if [[ "$ACTION" != install ]]; then
+      (( ! REINSTALL )) && [[ -z "$host" ]] || die "Unexpected VLESS installation arguments."
+      [[ -z "$port" || "$ACTION" == set-port ]] || die "Use vless --port PORT."
+      [[ "$ACTION" != set-port || -n "$port" ]] || die "Specify --port."
+    fi
+  fi
+  if [[ "$ACTION" == install ]]; then
+    if [[ "$TARGET" == all ]] && (( existing && ! REINSTALL )); then
+      info "SKIP vless: existing configuration preserved (${CONFIGS[vless]})."
+      return 0
+    fi
+    (( ! REINSTALL || YES || DRY_RUN )) || die "Confirm VLESS reinstall with --yes."
+    if (( ! existing )); then
+      [[ -n "$host" ]] || prompt host 'VLESS domain or IPv4: '
+      port="${port:-8443}"
+    fi
+    if [[ "$host" =~ ^[0-9.]+$ ]]; then
+      local octet
+      local -a octets
+      IFS=. read -ra octets <<<"$host"
+      [[ "${#octets[@]}" == 4 && "$host" != *. ]] || die "Invalid IPv4 address."
+      for octet in "${octets[@]}"; do
+        [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((10#$octet <= 255)) || die "Invalid IPv4 address."
+      done
+    else
+      [[ -z "$host" ]] || valid_domain "$host" || die "Invalid VLESS host."
+    fi
+    DOMAINS[vless]="$host"
+  elif (( ! existing )); then
+    if [[ -f "${STATES[vless]}" ]]; then
+      [[ "$ACTION" == uninstall ]] || die "Missing ${CONFIGS[vless]}. Restore configuration or preview uninstall."
+    elif [[ "$TARGET" == all || "$ACTION" == uninstall ]]; then
+      return 0
+    else
+      die "Missing configuration: ${CONFIGS[vless]}"
+    fi
+  fi
+  if [[ -n "$port" ]]; then
+    validate_port "$port" || die "Invalid VLESS port."
+    PORTS[vless]=$((10#$port))
+    if [[ "$TARGET" == all ]]; then
+      (( PORTS[vless] != 80 && PORTS[vless] != 18080 )) || die "TCP 80/18080 are reserved by the combined install."
+      if [[ " ${PENDING[*]} " == *' trojan '* && "${PORTS[trojan]}" == "${PORTS[vless]}" ]] ||
+         [[ " ${PENDING[*]} " == *' hysteria2 '* && "$HTTPS_PORT" == "${PORTS[vless]}" ]]; then
+        die "VLESS TCP port conflicts with another TCP listener."
+      fi
+    fi
+  fi
+  PENDING+=(vless)
+}
 prepare_management() {
   local protocol has_input
   (( ! REINSTALL )) || die "Do not combine a management command with --reinstall."
@@ -285,6 +369,7 @@ prepare_management() {
     read_password_input "$protocol"
     PENDING+=("$protocol")
   done
+  if [[ "$TARGET" == all && "$ACTION" != add-password ]]; then prepare_vless; fi
   if [[ "$ACTION" != uninstall && ${#PENDING[@]} == 0 ]]; then die "No installed configurations found."; fi
 }
 prepare_plan() {
@@ -292,17 +377,30 @@ prepare_plan() {
   if ((PHONE_CHECK)) && [[ "$ACTION" != check || "$TARGET" != trojan ]]; then
     die "Use check trojan --phone."
   fi
+  if ((WITH_VLESS)); then
+    [[ "$TARGET" == all && "$ACTION" == install ]] || die "Use all DOMAIN EMAIL --with-vless."
+  else
+    [[ -z "${PORTS[vless]}" ]] || die "--vless-port needs all --with-vless."
+  fi
+  if [[ -n "$ADD_UUID" ]]; then
+    local id='[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}'
+    [[ "$ACTION" =~ ^(install|add-user)$ && ( "$TARGET" == vless || "$WITH_VLESS" == 1 ) &&
+       "$ADD_UUID" =~ ^${id}(,${id})*$ && "$ADD_UUID" != *00000000-0000-0000-0000-000000000000* ]] ||
+       die "Use --add-uuid with VLESS and valid comma-separated UUIDs."
+  fi
+  if [[ "$TARGET" == vless ]]; then prepare_vless; return 0; fi
+  [[ "$ACTION" != add-user ]] || die "Use add-user vless."
   if ((SHORT_FORM)); then
     [[ -n "$DOMAIN" && -n "$EMAIL" ]] || die "Domain and email are required."
   fi
   [[ -z "$ADD_PASS" || "$PASSWORD_STDIN" == 0 ]] || die "Choose one password source."
   if [[ "$TARGET" == all ]]; then
-    SELECTED=("${PROTOCOLS[@]}")
+    SELECTED=("${CERT_PROTOCOLS[@]}")
     [[ -z "$SINGLE_PORT" ]] || die "For all, use --trojan-port and --hy2-port."
     (( ! PASSWORD_STDIN )) || die "For all, use --add-pass or password files."
   else
     SELECTED=("$TARGET")
-    for other in "${PROTOCOLS[@]}"; do
+    for other in "${CERT_PROTOCOLS[@]}"; do
       [[ "$other" == "$TARGET" || -z "${PASSWORD_FILES[$other]}${PORTS[$other]}${DOMAINS[$other]}${WEBROOTS[$other]}" ]] ||
         die "Options for $other do not apply to $TARGET."
     done
@@ -372,7 +470,8 @@ prepare_plan() {
     valid_domain "${DOMAINS[$protocol]}" || die "Invalid $protocol domain."
     read_password_input "$protocol"
   done
-  ((${#PENDING[@]})) || return 0
+  if (( WITH_VLESS )); then prepare_vless; fi
+  [[ " ${PENDING[*]} " == *' trojan '* || " ${PENDING[*]} " == *' hysteria2 '* ]] || return 0
   [[ -n "$EMAIL" ]] || prompt EMAIL 'Certificate email: '
   [[ "$EMAIL" =~ ^[A-Za-z0-9.!_%+\-]+@[A-Za-z0-9.-]+$ ]] && valid_domain "${EMAIL#*@}" || die "Invalid email."
   local localpart="${EMAIL%@*}"
@@ -477,6 +576,18 @@ run_installer() {
   local protocol="$1" script="$2"
   local credentials="${INPUTS[$1]:-}"
   local -a args=("$ACTION")
+  if [[ "$protocol" == vless ]]; then
+    if [[ "$ACTION" == install ]]; then
+      (( ! REINSTALL )) || args=(reinstall --yes)
+      [[ -z "${DOMAINS[vless]}" ]] || args+=(--domain "${DOMAINS[vless]}")
+    elif [[ "$ACTION" == uninstall ]]; then
+      args+=(--yes)
+    fi
+    [[ -z "${PORTS[vless]}" ]] || args+=(--port "${PORTS[vless]}")
+    [[ -z "$ADD_UUID" ]] || args+=(--add-uuid "$ADD_UUID")
+    bash "$script" "${args[@]}"
+    return $?
+  fi
   if [[ "$ACTION" == check ]]; then
     check_service "$script" "$protocol" "${DOMAINS[$protocol]}" "$PHONE_CHECK"
     return $?
@@ -522,7 +633,7 @@ main() {
       info "$ACTION $protocol: ${CONFIGS[$protocol]}${PORTS[$protocol]:+ port=${PORTS[$protocol]}}"
       continue
     fi
-    info "INSTALL $protocol: domain=${DOMAINS[$protocol]} port=${PORTS[$protocol]}"
+    info "INSTALL $protocol: domain=${DOMAINS[$protocol]:-(saved)} port=${PORTS[$protocol]:-(saved)}"
     [[ -z "${WEBROOTS[$protocol]}" ]] || info "  HTTP-01 webroot: ${WEBROOTS[$protocol]} (also used for renewal)"
   done
   if ((DRY_RUN)) || ((${#PENDING[@]} == 0)); then return 0; fi
@@ -540,6 +651,7 @@ main() {
     elif [[ "$ACTION" == check ]]; then
       failed+=" $protocol"
     else
+      [[ "$protocol" != vless ]] || die "VLESS $ACTION failed. Completed:${completed:- none}. Check the error above."
       [[ "$ACTION" == install ]] || die "$ACTION failed for $protocol. Completed:${completed:- none}."
       die "Failed: $protocol. Completed:${completed:- none}. Existing/other successful services are retained; fix the reported error before retrying. A failed child may leave a config: retry only $protocol with --reinstall and the intended domain, port and password; do not reinstall all to recover one protocol."
     fi
@@ -550,6 +662,7 @@ main() {
   info "Installation completed:${completed}. Verify public connectivity in Shadowrocket."
   if [[ "$TARGET" == all ]]; then
     for protocol in "${PENDING[@]}"; do
+      if [[ "$protocol" == vless ]]; then info "vless: ${CONFIGS[vless]}  /etc/vless/links.txt"; continue; fi
       info "$protocol: ${CONFIGS[$protocol]}  /root/$protocol-${DOMAINS[$protocol]}.txt"
     done
     info "Refresh all links and QR codes: curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- passwords all"
