@@ -12,9 +12,9 @@ On GCP, “Allow HTTPS traffic” opens TCP 443. Allow UDP 443 separately for HY
 
 Choose one command. Replace the domain, email and example passwords. Keep the space after `--`.
 
-**Install VLESS + REALITY + Vision only (TCP 8443)**
+**Install VLESS + REALITY + Vision only (TCP 443)**
 
-Use a DNS name or public IPv4. Allow TCP 8443. No email or port 80 required. Scan the QR in Shadowrocket.
+Use a DNS name or public IPv4. No email or port 80 required. If TCP 443 is taken, append `--port 8443` and allow TCP 8443. Scan the QR in Shadowrocket.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- vless proxy.example.com
@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- all proxy.example.com you@example.com --with-vless
 ```
 
-Use `--vless-port 9443` to override the VLESS port. VLESS and Trojan need distinct TCP ports. HY2 can use the same number over UDP. Only Trojan and HY2 receive `--add-pass`. VLESS generates a UUID and accepts `--add-uuid "UUID1,UUID2"`.
+A fresh three-service install uses Trojan TCP 443, HY2 UDP 443 and VLESS TCP 8443. Allow TCP 8443 as well. Adding a missing service preserves the existing TCP listener and selects a distinct port. Use `--vless-port 9443` to override the VLESS port. Only Trojan and HY2 receive `--add-pass`. VLESS generates a UUID and accepts `--add-uuid "UUID1,UUID2"`.
 
 **Install Trojan and HY2, skipping existing configurations**
 
@@ -125,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- hy2 --port 8443
 ```
 
-Allow the new port first. Use `--port 443` to restore the Trojan or HY2 default. A running service restarts when its port changes. Update the client port or scan the new QR code.
+Allow the new port first. Use `--port 443` to restore the single-service default. A running service restarts when its port changes. Update the client port or scan the new QR code.
 
 ## Reinstall
 

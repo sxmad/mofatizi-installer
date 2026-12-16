@@ -125,11 +125,11 @@ CHILD
         uid = '2f08c523-826d-4e8f-9c42-5abb0f703bc7'
         result = self.run_script(['vless', 'node.example.com', '--add-uuid', uid])
         self.assertEqual(self.events_text().splitlines(), ['download vless',
-                         f'run vless install --domain node.example.com --port 8443 --add-uuid {uid}'])
+                         f'run vless install --domain node.example.com --port 443 --add-uuid {uid}'])
         self.assertNotIn(uid, result.stdout + result.stderr)
         self.events.unlink()
-        self.run_script(['vless', '192.0.2.1', '--port', '443'])
-        self.assertIn('install --domain 192.0.2.1 --port 443', self.events_text())
+        self.run_script(['vless', '192.0.2.1', '--port', '8443'])
+        self.assertIn('install --domain 192.0.2.1 --port 8443', self.events_text())
         self.vless.touch()
         for args, expected in [(['vless', '--port', '443'], 'install --port 443'),
                                (['reinstall', 'vless', '--yes'], 'reinstall --yes'),
@@ -143,9 +143,9 @@ CHILD
         for args in [['vless', 'node.example.com', '--add-pass', '001234'], ['vless', 'bad/name'], ['vless', '999.0.0.1'],
                      ['vless', 'node.example.com', '--add-uuid', 'bad'], ['vless', '--port', '0', '--domain', 'proxy.example.com'],
                      ['reinstall', 'vless', 'proxy.example.com'], ['uninstall', 'vless'], ['add-user', 'all'],
-                     self.args + ['--vless-port', '443'], self.args + ['--with-vless', '--vless-port', '443'],
+                     self.args + ['--vless-port', '443'], self.args + ['--with-vless', '--trojan-port', '443', '--vless-port', '443'],
                      self.args + ['--with-vless', '--hysteria2-https-port', '8443'],
-                     self.args + ['--with-vless', '--trojan-port', '8443']]:
+                     self.args + ['--with-vless', '--trojan-port', '8443', '--vless-port', '08443']]:
             with self.subTest(args=args):
                 self.run_script(args, ok=False)
                 self.assertFalse(self.events.exists())
@@ -165,6 +165,7 @@ CHILD
         for path in self.configs.values():
             path.touch()
         self.events.unlink()
+        self.configs['trojan'].write_text('{"local_port": 443}')
         self.run_script(self.args + ['--with-vless', '--vless-port', '9443'])
         self.assertEqual(self.events_text().splitlines(), ['download vless',
                          'run vless install --domain proxy.example.com --port 9443'])
@@ -172,6 +173,47 @@ CHILD
         self.events.unlink()
         self.run_script(args)
         self.assertFalse(self.events.exists())
+
+    def test_fresh_single_and_combined_default_ports(self):
+        for name, protocol in [('trojan', 'trojan'), ('hy2', 'hysteria2'), ('vless', 'vless')]:
+            args = [name, 'node.example.com']
+            if name != 'vless':
+                args.append('admin@example.com')
+            plan = self.run_script(args + ['--dry-run']).stdout
+            self.assertIn(f'INSTALL {protocol}: domain=node.example.com port=443', plan)
+        self.assertFalse(self.events.exists())
+        for extra, tcp, vless in [([], 443, 8443), (['--trojan-port', '8443'], 8443, 443),
+                                  (['--vless-port', '0443'], 8443, 443),
+                                  (['--vless-port', '9443'], 443, 9443)]:
+            self.events.unlink(missing_ok=True)
+            self.run_script(self.args + ['--with-vless'] + extra)
+            events = self.events_text().splitlines()
+            for protocol, port in [('trojan', tcp), ('hysteria2', 443), ('vless', vless)]:
+                line = next(line for line in events if line.startswith('run ' + protocol + ' '))
+                self.assertIn('--port ' + str(port), line)
+
+    def test_combined_install_preserves_the_first_tcp_listener(self):
+        for installed, missing, path, key in [('trojan', 'vless', self.configs['trojan'], 'local_port'),
+                                              ('vless', 'trojan', self.vless, 'port')]:
+            for port, other in [(443, 8443), (8443, 443)]:
+                with self.subTest(installed=installed, port=port):
+                    before = json.dumps({key: port, 'secret': 'never-print-this'})
+                    path.write_text(before)
+                    self.events.unlink(missing_ok=True)
+                    self.run_script(self.args + ['--with-vless', '--' + missing + '-port', str(port)], ok=False)
+                    self.assertFalse(self.events.exists())
+                    result = self.run_script(self.args + ['--with-vless'])
+                    self.assertNotIn('never-print-this', result.stdout + result.stderr)
+                    self.assertNotIn('run ' + installed, self.events_text())
+                    line = next(line for line in self.events_text().splitlines() if line.startswith('run ' + missing))
+                    self.assertIn('--port ' + str(other), line)
+                    self.assertEqual(path.read_text(), before)
+                    path.unlink()
+        self.vless.write_text('{"port": 443}')
+        self.events.unlink()
+        self.run_script(self.args)
+        self.assertNotIn('run vless', self.events_text())
+        self.assertIn('--port 8443', self.events_text())
 
     def test_aggregate_management_includes_installed_vless(self):
         self.vless.touch()

@@ -12,9 +12,9 @@ GCP 的“允许 HTTPS 流量”只放行 TCP 443。HY2 需单独放行 UDP 443�
 
 任选一条，替换域名、邮箱和示例密码。保留 `--` 后的空格。
 
-**只装 VLESS + REALITY + Vision（TCP 8443）**
+**只装 VLESS + REALITY + Vision（TCP 443）**
 
-域名或公网 IPv4 均可。放行 TCP 8443，无需邮箱或 TCP 80。安装后在小火箭扫码。
+域名或公网 IPv4 均可，无需邮箱或 TCP 80。若 TCP 443 已被占用，可追加 `--port 8443` 并放行 TCP 8443。安装后在小火箭扫码。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- vless proxy.example.com
@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- all proxy.example.com you@example.com --with-vless
 ```
 
-三装可加 `--vless-port 9443`。VLESS 与 Trojan 需使用不同的 TCP 端口。HY2 的 UDP 端口可与任一 TCP 端口同号。`--add-pass` 仅用于 Trojan 和 HY2，VLESS 自动生成 UUID，可加 `--add-uuid "旧UUID1,旧UUID2"`。
+全新三装使用 Trojan TCP 443、HY2 UDP 443、VLESS TCP 8443，需另放行 TCP 8443。补装时会保留已装服务，自动错开两个 TCP 端口。可加 `--vless-port 9443` 指定端口。`--add-pass` 仅用于 Trojan 和 HY2，VLESS 自动生成 UUID，可加 `--add-uuid "旧UUID1,旧UUID2"`。
 
 **Trojan + HY2，跳过已有配置**
 
@@ -125,7 +125,7 @@ curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/insta
 curl -fsSL https://raw.githubusercontent.com/sxmad/mofatizi-installer/main/install.sh | sudo bash -s -- hy2 --port 8443
 ```
 
-先放行新端口。Trojan 和 HY2 改回默认端口时用 `--port 443`。改端口会重启运行中的服务，完成后需更新客户端端口或重新扫码。
+先放行新端口。单装改回默认端口时用 `--port 443`。改端口会重启运行中的服务，完成后需更新客户端端口或重新扫码。
 
 ## 重装
 

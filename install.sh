@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="2026-12-16.7"
+readonly SCRIPT_VERSION="2026-12-16.8"
 # The original pair shares ACME and password handling. VLESS uses UUIDs.
 readonly -a CERT_PROTOCOLS=(trojan hysteria2)
 declare -Ar REPOSITORIES=([trojan]=trojan-installer [hysteria2]=hysteria2-installer [vless]=vless-installer)
-declare -Ar REVISIONS=([trojan]=0fab064a4d0ca5879cbac60d1c30f1e1a89089ac [hysteria2]=ff4a997fc631b3a0b52cfd853c30696db6794e92 [vless]=b2ec1cd4044632456838ad237be87de8fd58f715)
-declare -Ar CHECKSUMS=([trojan]=46071ad902ce20295fefcaa04822f03f3e70259e4fdb7280aa797a74f921f98f [hysteria2]=30a27316462eb5595e1f8ba1da9d0500328157815693f32a05903c6244b12d5e [vless]=3a8dc146bd790289114d202f58ede20cada2ef6343d94e91b62b82357863091a)
+declare -Ar REVISIONS=([trojan]=0fab064a4d0ca5879cbac60d1c30f1e1a89089ac [hysteria2]=ff4a997fc631b3a0b52cfd853c30696db6794e92 [vless]=4fe84f128d5c6800f263a3ed36681e733c81d99e)
+declare -Ar CHECKSUMS=([trojan]=46071ad902ce20295fefcaa04822f03f3e70259e4fdb7280aa797a74f921f98f [hysteria2]=30a27316462eb5595e1f8ba1da9d0500328157815693f32a05903c6244b12d5e [vless]=f20abfb5a02440b64abbe5637f3f1e2ea11ff1c5c17b13b870d2dcd7a5b16755)
 declare -Ar CONFIGS=([trojan]=/etc/trojan/server.json [hysteria2]=/etc/hysteria/config.yaml [vless]=/etc/vless/config.json)
 declare -Ar STATES=([trojan]=/var/lib/trojan-installer/state [hysteria2]=/var/lib/hysteria2-installer/state [vless]=/etc/systemd/system/vless.service)
 TARGET=""
@@ -43,7 +43,7 @@ usage() {
   cat <<EOF
 mofatizi-installer ${SCRIPT_VERSION}
 Usage: install.sh trojan|hy2|all DOMAIN EMAIL  [--add-pass OLD1,OLD2]
-       install.sh vless HOST [--port 8443] [--add-uuid UUID,...]
+       install.sh vless HOST [--port 443] [--add-uuid UUID,...]
        install.sh all DOMAIN EMAIL --with-vless [--vless-port 8443]
        install.sh trojan|hy2|vless --port PORT     Change an existing listener
        install.sh reinstall trojan|hy2|all DOMAIN EMAIL --yes [options]
@@ -64,7 +64,7 @@ No selection: show 1) all, 2) trojan, 3) hysteria2, 4) vless, 5) all three.
   --email EMAIL               Certificate account email
   --acme-webroot DIR         Existing HTTP website root for selected protocols
   --trojan-acme-webroot DIR / --hysteria2-acme-webroot DIR  Override per protocol
-  --port PORT                 Port for a single selected protocol
+  --port PORT                 Single protocol, default 443 on a fresh install
   --trojan-port PORT          TCP port, default 443
   --with-vless                Include VLESS when installing all
   --vless-port PORT           VLESS TCP port for all --with-vless, default 8443
@@ -87,6 +87,8 @@ No selection: show 1) all, 2) trojan, 3) hysteria2, 4) vless, 5) all three.
 all installs missing Trojan and HY2 services. Add --with-vless for all three.
 check all, passwords all and uninstall all include installed VLESS services.
 Trojan/HY2 use passwords and TCP 80 for ACME. VLESS uses UUIDs and local TLS.
+All single installs default to 443. HY2 uses UDP. In all mode, Trojan and
+VLESS use separate TCP ports (443 and 8443), respecting saved listeners.
 For an installed service, --port changes its listener in place.
 EOF
 }
@@ -266,6 +268,53 @@ has_managed_state() {
   local state="${STATES[$1]}"
   [[ -f "$state" && ! -L "$state" ]] && grep -Eq '^state_version=[12]$' "$state"
 }
+# Read only the numeric listener. Never source config files or print credentials.
+saved_tcp_port() {
+  python3 -I - "${CONFIGS[$1]}" "$2" <<'PYPORT'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        port = json.load(f)[sys.argv[2]]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError()
+    print(port)
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit("Cannot read TCP listener from " + sys.argv[1])
+PYPORT
+}
+plan_all_tcp_ports() {
+  local trojan="${PORTS[trojan]}" vless="${PORTS[vless]}" add_trojan=1 add_vless="$WITH_VLESS"
+  if [[ -f "${CONFIGS[trojan]}" && "$REINSTALL" == 0 ]]; then add_trojan=0; fi
+  if [[ -f "${CONFIGS[vless]}" && "$REINSTALL" == 0 ]]; then add_vless=0; fi
+  (( add_trojan || add_vless )) || return 0
+  (( add_vless )) || [[ -f "${CONFIGS[vless]}" ]] || return 0
+
+  # A previously installed service keeps its port, even when installed first by itself.
+  if (( ! add_trojan )); then
+    trojan="$(saved_tcp_port trojan local_port)" || die "Check the existing Trojan configuration."
+  fi
+  if (( ! add_vless )) || [[ -z "$vless" && -f "${CONFIGS[vless]}" ]]; then
+    vless="$(saved_tcp_port vless port)" || die "Check the existing VLESS configuration."
+  fi
+  if [[ -n "$vless" ]]; then
+    validate_port "$vless" || die "Invalid VLESS port."
+    vless=$((10#$vless))
+  fi
+  if [[ -n "$trojan" ]]; then
+    validate_port "$trojan" || die "Invalid Trojan port."
+    trojan=$((10#$trojan))
+  elif [[ "$vless" == 443 ]]; then
+    trojan=8443
+  else
+    trojan=443
+  fi
+  if [[ -z "$vless" ]]; then
+    if [[ "$trojan" == 8443 ]]; then vless=443; else vless=8443; fi
+  fi
+  [[ "$trojan" != "$vless" ]] || die "Trojan and VLESS cannot both use TCP $trojan. Change --trojan-port or --vless-port."
+  if (( add_trojan )); then PORTS[trojan]="$trojan"; fi
+  if (( add_vless )); then PORTS[vless]="$vless"; fi
+}
 prepare_vless() {
   local host="${DOMAIN:-${DOMAINS[trojan]:-${DOMAINS[hysteria2]}}}" port="${PORTS[vless]}" existing=0
   [[ ! -f "${CONFIGS[vless]}" ]] || existing=1
@@ -291,7 +340,7 @@ prepare_vless() {
     (( ! REINSTALL || YES || DRY_RUN )) || die "Confirm VLESS reinstall with --yes."
     if (( ! existing )); then
       [[ -n "$host" ]] || prompt host 'VLESS domain or IPv4: '
-      port="${port:-8443}"
+      port="${port:-443}"
     fi
     if [[ "$host" =~ ^[0-9.]+$ ]]; then
       local octet
@@ -319,8 +368,7 @@ prepare_vless() {
     PORTS[vless]=$((10#$port))
     if [[ "$TARGET" == all ]]; then
       (( PORTS[vless] != 80 && PORTS[vless] != 18080 )) || die "TCP 80/18080 are reserved by the combined install."
-      if [[ " ${PENDING[*]} " == *' trojan '* && "${PORTS[trojan]}" == "${PORTS[vless]}" ]] ||
-         [[ " ${PENDING[*]} " == *' hysteria2 '* && "$HTTPS_PORT" == "${PORTS[vless]}" ]]; then
+      if [[ " ${PENDING[*]} " == *' hysteria2 '* && "$HTTPS_PORT" == "${PORTS[vless]}" ]]; then
         die "VLESS TCP port conflicts with another TCP listener."
       fi
     fi
@@ -433,6 +481,7 @@ prepare_plan() {
     prepare_management
     return 0
   fi
+  if [[ "$TARGET" == all ]]; then plan_all_tcp_ports; fi
   for protocol in "${SELECTED[@]}"; do
     if [[ -e "${CONFIGS[$protocol]}" ]] && (( ! REINSTALL )); then
       info "SKIP $protocol: existing configuration preserved (${CONFIGS[$protocol]})."
