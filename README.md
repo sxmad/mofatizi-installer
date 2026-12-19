@@ -95,7 +95,7 @@ Replace `all` in `passwords all` with `trojan`, `hy2` or `vless` for one service
 - **Trojan** saves links in `/root/trojan-DOMAIN.txt`. To replace or remove passwords, edit the `password` string array in `/etc/trojan/server.json` and run `sudo systemctl restart trojan`.
 - **HY2** saves links in `/root/hysteria2-DOMAIN.txt`. Edit `/etc/hysteria/passwords.txt` for multiple passwords, one per line. New logins read the updated list. For a single password edit `/etc/hysteria/config.yaml` and run `sudo systemctl restart hysteria-server`.
 
-The terminal shows a link and QR code for each password. PNGs are stored next to the summary. Refresh the exports after manual edits.
+Links and QR codes use only the configured hostname as the node label (e.g. `hk0.mofatizi.com`). Each user has a separate PNG. Refresh the exports after manual edits.
 
 ## Checks and port changes
 

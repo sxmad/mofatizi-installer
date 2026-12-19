@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="2026-12-16.8"
+readonly SCRIPT_VERSION="2026-12-19.1"
 # The original pair shares ACME and password handling. VLESS uses UUIDs.
 readonly -a CERT_PROTOCOLS=(trojan hysteria2)
 declare -Ar REPOSITORIES=([trojan]=trojan-installer [hysteria2]=hysteria2-installer [vless]=vless-installer)
-declare -Ar REVISIONS=([trojan]=0fab064a4d0ca5879cbac60d1c30f1e1a89089ac [hysteria2]=ff4a997fc631b3a0b52cfd853c30696db6794e92 [vless]=4fe84f128d5c6800f263a3ed36681e733c81d99e)
-declare -Ar CHECKSUMS=([trojan]=46071ad902ce20295fefcaa04822f03f3e70259e4fdb7280aa797a74f921f98f [hysteria2]=30a27316462eb5595e1f8ba1da9d0500328157815693f32a05903c6244b12d5e [vless]=f20abfb5a02440b64abbe5637f3f1e2ea11ff1c5c17b13b870d2dcd7a5b16755)
+declare -Ar REVISIONS=([trojan]=1517e88a60b0dee583dd0174a3fae08a9397b0c4 [hysteria2]=9fa43b556f9a8244ce5e5280d9eee49676285ea5 [vless]=67ad55faca93192e83e33e1029121b658a6e2e6d)
+declare -Ar CHECKSUMS=([trojan]=3a531fa202057e38f707c41dd3a26f9249d37c0e1bfcf53d4cf6a2d0cfc9ad43 [hysteria2]=21332da9867a2c2fb79a81b3e51c56f507b966deff5f4ff51ce8ca1e7f5d2201 [vless]=1456e5376f1e3911b5f2574ea5589e58a17b06a4484f8bdfbbc2eb4fac083eff)
 declare -Ar CONFIGS=([trojan]=/etc/trojan/server.json [hysteria2]=/etc/hysteria/config.yaml [vless]=/etc/vless/config.json)
 declare -Ar STATES=([trojan]=/var/lib/trojan-installer/state [hysteria2]=/var/lib/hysteria2-installer/state [vless]=/etc/systemd/system/vless.service)
 TARGET=""
